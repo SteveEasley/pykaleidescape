@@ -143,7 +143,7 @@ class Device:
     # noinspection PyTypeChecker
     async def _refresh_state(self) -> None:
         """Sync device state over the current connection, never opening one."""
-        if self.power.state != const.DEVICE_POWER_STATE_ON:
+        if self.power.state != const.DEVICE_POWER_STATE_ON or self.is_server_only:
             return
 
         results = await asyncio.gather(
