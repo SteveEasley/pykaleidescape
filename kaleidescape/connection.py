@@ -168,7 +168,7 @@ class Connection:
                         task = asyncio.create_task(self._deliver_event(response))
                         self._event_tasks.add(task)
                         task.add_done_callback(self._event_tasks.discard)
-                elif response.device_id == const.LOCAL_CPDID:
+                else:
                     if response.seq not in self._pending_requests:
                         # Usually a late reply to a request that already timed out.
                         _LOGGER.warning(
