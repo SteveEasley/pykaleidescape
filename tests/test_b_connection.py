@@ -417,6 +417,9 @@ async def test_disconnect_while_connect_attempt_fails(emulator: Emulator):
             reconnect_delay=0.01,
         )
         await emulator.wait_for_client_count(1)
+        # Long enough for the reconnect to start at once; a pause before it would hide
+        # the failing attempt this test is after.
+        await asyncio.sleep(0.02)
         disconnected = create_signal(connection.dispatcher, STATE_DISCONNECTED)
         with patch("asyncio.open_connection", refused):
             await emulator.drop_clients()
@@ -429,3 +432,161 @@ async def test_disconnect_while_connect_attempt_fails(emulator: Emulator):
                 await connection.disconnect()
             assert not limit.expired()
         assert connection.state == STATE_DISCONNECTED
+
+
+class FakeClock:
+    """Stands in for the time module in the connection module."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        """Return the current fake time."""
+        return self.now
+
+
+async def connect_with_long_delay(
+    emulator: Emulator,
+) -> tuple[Connection, FakeClock]:
+    """Connect with a reconnect_delay that no test is willing to sit out."""
+    clock = FakeClock()
+    connection = Connection(Dispatcher())
+    with patch("kaleidescape.connection.time", clock):
+        await connection.connect(
+            "127.0.0.1",
+            port=emulator.port,
+            timeout=1,
+            reconnect=True,
+            reconnect_delay=60,
+        )
+    await emulator.wait_for_client_count(1)
+    return connection, clock
+
+
+@pytest.mark.asyncio
+async def test_short_lived_connection_waits_before_reconnect(emulator: Emulator):
+    """Test a connection dropped sooner than reconnect_delay is not retried at once."""
+    connection, clock = await connect_with_long_delay(emulator)
+    disconnected = create_signal(connection.dispatcher, STATE_DISCONNECTED)
+    with patch("kaleidescape.connection.time", clock):
+        await emulator.drop_clients()
+        await asyncio.wait_for(disconnected.wait(), 5)
+
+    await asyncio.sleep(0.2)
+    assert connection.state == STATE_RECONNECTING
+    assert emulator.accepted == 1
+
+    # The wait is part of the reconnect, so disconnect() ends it.
+    async with asyncio.timeout(5) as limit:
+        await connection.disconnect()
+    assert not limit.expired()
+    assert connection.state == STATE_DISCONNECTED
+    await asyncio.sleep(0.2)
+    assert emulator.accepted == 1
+    await emulator.wait_for_client_count(0)
+
+
+@pytest.mark.asyncio
+async def test_long_lived_connection_reconnects_at_once(emulator: Emulator):
+    """Test a connection that lasted at least reconnect_delay is retried without a wait."""
+    connection, clock = await connect_with_long_delay(emulator)
+    connected = create_signal(connection.dispatcher, STATE_CONNECTED)
+    clock.now += 61
+    with patch("kaleidescape.connection.time", clock):
+        await emulator.drop_clients()
+        try:
+            await asyncio.wait_for(connected.wait(), 5)
+            assert connection.state == STATE_CONNECTED
+        finally:
+            await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_reconnected_connection_lifetime_counts(emulator: Emulator):
+    """Test the wait also follows a short-lived connection made by a reconnect."""
+    connection, clock = await connect_with_long_delay(emulator)
+    connected = create_signal(connection.dispatcher, STATE_CONNECTED)
+    clock.now += 61
+    with patch("kaleidescape.connection.time", clock):
+        await emulator.drop_clients()
+        await asyncio.wait_for(connected.wait(), 5)
+        await emulator.wait_for_client_count(1)
+        assert emulator.accepted == 2
+
+        disconnected = create_signal(connection.dispatcher, STATE_DISCONNECTED)
+        await emulator.drop_clients()
+        await asyncio.wait_for(disconnected.wait(), 5)
+        await asyncio.sleep(0.2)
+        assert connection.state == STATE_RECONNECTING
+        assert emulator.accepted == 2
+
+        async with asyncio.timeout(5):
+            await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_device_that_always_drops_is_retried_once_per_delay():
+    """Test a device that accepts and drops every connection is not hammered."""
+    accepted = 0
+
+    async def accept_and_close(
+        _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        nonlocal accepted
+        accepted += 1
+        writer.close()
+
+    server = await asyncio.start_server(accept_and_close, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    connection = Connection(Dispatcher())
+    try:
+        await connection.connect(
+            "127.0.0.1", port=port, timeout=1, reconnect=True, reconnect_delay=0.2
+        )
+        await asyncio.sleep(1)
+        # One attempt per delay is about 5; without the wait there would be hundreds.
+        assert 2 <= accepted <= 10
+    finally:
+        await connection.disconnect()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_failed_attempts_are_retried_once_per_delay(emulator: Emulator):
+    """Test refused attempts are retried one delay apart until the device is back."""
+    delay = 0.1
+    refused_count = 4
+    times: list[float] = []
+    enough = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    async def refused(*args, **kwargs):
+        # Yields, so a reconnect with no pause between attempts cannot starve the loop.
+        await asyncio.sleep(0)
+        times.append(loop.time())
+        if len(times) >= refused_count:
+            enough.set()
+        raise ConnectionRefusedError
+
+    connection = Connection(Dispatcher())
+    await connection.connect(
+        "127.0.0.1",
+        port=emulator.port,
+        timeout=1,
+        reconnect=True,
+        reconnect_delay=delay,
+    )
+    await emulator.wait_for_client_count(1)
+    connected = create_signal(connection.dispatcher, STATE_CONNECTED)
+    try:
+        with patch("asyncio.open_connection", refused):
+            await emulator.drop_clients()
+            await asyncio.wait_for(enough.wait(), 30)
+
+        await asyncio.wait_for(connected.wait(), 30)
+        assert connection.state == STATE_CONNECTED
+        # The slack covers the clock's resolution.
+        assert times[refused_count - 1] - times[0] >= (refused_count - 1) * delay - 0.02
+    finally:
+        await connection.disconnect()

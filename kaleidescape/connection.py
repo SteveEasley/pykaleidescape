@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import socket
+import time
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, cast
 
@@ -49,6 +50,7 @@ class Connection:
         self._writer: asyncio.StreamWriter | None = None
         self._response_handler_task: asyncio.Task | None = None
         self._reconnect_delay: float | None = None
+        self._connected_at: float = 0.0
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_enabled: bool = False
         self._pending_requests: dict[int, Request] = {}
@@ -126,6 +128,7 @@ class Connection:
 
         self._response_handler_task = asyncio.create_task(self._response_handler())
 
+        self._connected_at = time.monotonic()
         self._state = const.STATE_CONNECTED
 
     async def _response_handler(self) -> None:
@@ -168,11 +171,15 @@ class Connection:
         if self._state != const.STATE_CONNECTED:
             return
 
+        # Judged here, before awaiting, so the time spent handling the drop does not count.
+        assert self._reconnect_delay is not None
+        short_lived = time.monotonic() - self._connected_at < self._reconnect_delay
+
         await self._disconnect()
 
         if self._reconnect_enabled:
             self._state = const.STATE_RECONNECTING
-            self._reconnect_task = asyncio.create_task(self._reconnect())
+            self._reconnect_task = asyncio.create_task(self._reconnect(short_lived))
         else:
             self._state = const.STATE_DISCONNECTED
 
@@ -181,10 +188,15 @@ class Connection:
         )
         self._dispatcher.send(const.STATE_DISCONNECTED)
 
-    async def _reconnect(self):
-        """Reconnect to server."""
+    async def _reconnect(self, short_lived: bool):
+        """Reconnect to server, after a pause if the dropped connection was short-lived."""
         assert self._reconnect_delay is not None
         try:
+            # Without this a device that accepts connections and then drops them
+            # would be retried continuously.
+            if short_lived:
+                await asyncio.sleep(self._reconnect_delay)
+
             while True:
                 try:
                     await self._connect()

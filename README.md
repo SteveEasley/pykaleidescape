@@ -72,6 +72,7 @@ A `Device` represents a single Kaleidescape player and manages the underlying TC
 
 - `Device(host, *, port=..., timeout=..., reconnect=True, reconnect_delay=...)`
   - Create a new client instance for the given `host`.
+  - `reconnect_delay` is the number of seconds to wait between reconnect attempts. It is also the wait before the first attempt when the dropped connection had been up for less than `reconnect_delay`, so a device that accepts connections and then drops them is not retried continuously. A connection that had been up longer is retried at once. `disconnect()` ends the wait. A `reconnect_delay` of `0` means no pause at all.
 - `await device.connect()`
   - Resolve the host, open a TCP connection, and start the reader task.
   - Raises `ConnectionError` while the device is reconnecting automatically; the reconnect carries on in the background.
