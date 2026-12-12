@@ -106,7 +106,7 @@ class Device:
 
         await self._send_syslog_identification()
 
-        await self.refresh()
+        await self._refresh_state()
 
     async def _send_syslog_identification(self) -> None:
         """Send module identification to syslog for Kaleidescape support."""
@@ -130,15 +130,19 @@ class Device:
         self._update_system_readiness_state(
             cast(messages.SystemReadinessState, results[1])
         )
-        await self.refresh()
+        await self._refresh_state()
 
-    # noinspection PyTypeChecker
     async def refresh(self) -> None:
-        """Sync device state."""
+        """Sync device state, connecting first if needed."""
         if not self.is_connected:
             await self.connect()
             return
 
+        await self._refresh_state()
+
+    # noinspection PyTypeChecker
+    async def _refresh_state(self) -> None:
+        """Sync device state over the current connection, never opening one."""
         if self.power.state != const.DEVICE_POWER_STATE_ON:
             return
 
@@ -576,7 +580,7 @@ class Device:
         # System
         if isinstance(response, messages.DevicePowerState):
             self._update_device_power_state(response)
-            await self.refresh()
+            await self._refresh_state()
         elif isinstance(response, messages.SystemReadinessState):
             self._update_system_readiness_state(response)
         elif isinstance(response, messages.FriendlyName):

@@ -74,8 +74,9 @@ A `Device` represents a single Kaleidescape player and manages the underlying TC
   - Create a new client instance for the given `host`.
 - `await device.connect()`
   - Resolve the host, open a TCP connection, and start the reader task.
+  - Raises `ConnectionError` while the device is reconnecting automatically; the reconnect carries on in the background.
 - `await device.refresh()`
-  - Perform an initial or on-demand state sync (system, power, UI, movie, automation).
+  - Reload playback, screen and automation state, only while the player is on; `connect()` is what loads system and power state. Connects first if not connected, so it raises `ConnectionError` while reconnecting automatically.
 - `await device.disconnect()`
   - Close the connection and stop reconnect behavior.
 - `device.is_connected`

@@ -163,7 +163,7 @@ When the Kaleidescape protocol gains a new command/event or you need to expose a
 
    - For stateful values that should live in one of the `System`, `Power`, `OSD`, `Movie`, or `Automation` dataclasses:
      - Add `_get_new_feature` and `_update_new_feature` methods mirroring existing `_get_*` / `_update_*` examples.
-     - Call `_get_new_feature` in `connect()` and/or `refresh()` as appropriate, and use `_update_new_feature` to mutate the relevant dataclass.
+     - Call `_get_new_feature` in `connect()` and/or `_refresh_state()` as appropriate (`refresh()`, the post-reconnect callback and event handling share `_refresh_state()`, which never opens a connection), and use `_update_new_feature` to mutate the relevant dataclass.
      - Update `_handle_event` to respond to new event types by calling `_update_new_feature` and dispatching via `self._dispatcher.send(...)` (usually automatic via `Dispatcher`).
 
 4. **Events & Dispatcher Integration**

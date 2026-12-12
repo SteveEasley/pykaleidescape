@@ -155,7 +155,9 @@ class Emulator:
         self._server: asyncio.Server | None = None
         self._mock_commands: dict[str, dict] = {}
         self.received_requests: list[Request] = []
-        self._client_connected = asyncio.Event()
+        self._clients_changed = asyncio.Event()
+        self._requests_until_close: int | None = None
+        self.accepted = 0
 
         self.register_mock_command(
             ("01", "#00000000123A"),
@@ -309,7 +311,6 @@ class Emulator:
         """Starts the emulator, on the same port when restarted."""
         if self._server:
             raise RuntimeError("Already started")
-        self._client_connected.clear()
         self._server = await asyncio.start_server(
             self._accept, self._host, self._port
         )
@@ -333,8 +334,29 @@ class Emulator:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await server.wait_closed()
-        self._client_connected.clear()
         _LOGGER.debug("Stopped")
+
+    async def drop_clients(self):
+        """Closes every client connection but keeps listening."""
+        clients = list(self._clients)
+        self._clients.clear()
+        self._clients_changed.set()
+        for client in clients:
+            await client.disconnect()
+
+    def close_after_requests(self, count: int) -> None:
+        """Closes the client that sends the count-th next request, once answered."""
+        self._requests_until_close = count
+
+    async def wait_for_client_count(self, count: int) -> None:
+        """Waits until exactly count client connections are open.
+
+        stop() only closes accepted clients, so a test that stops the emulator
+        right after connecting must first wait for the accept to be handled.
+        """
+        while len(self._clients) != count:
+            self._clients_changed.clear()
+            await self._clients_changed.wait()
 
     def register_mock_command(
             self,
@@ -346,14 +368,6 @@ class Emulator:
         for device_id in device_ids:
             self._mock_commands.setdefault(device_id, {})
             self._mock_commands[device_id][name] = msg
-
-    async def wait_for_client(self) -> None:
-        """Waits until a client connection has been accepted.
-
-        stop() only closes accepted clients, so a test that stops the emulator
-        right after connecting must wait for the accept to be handled first.
-        """
-        await self._client_connected.wait()
 
     def requests_named(self, name: str) -> list[Request]:
         """Returns the received requests with the given message name."""
@@ -367,10 +381,11 @@ class Emulator:
             return
         client = Client(reader, writer)
         self._clients.append(client)
+        self.accepted += 1
+        self._clients_changed.set()
         task = asyncio.create_task(self._serve(client))
         self._client_tasks.add(task)
         task.add_done_callback(self._client_tasks.discard)
-        self._client_connected.set()
         _LOGGER.debug("Client connected")
 
     async def _serve(self, client: Client):
@@ -380,6 +395,7 @@ class Emulator:
         finally:
             with contextlib.suppress(ValueError):
                 self._clients.remove(client)
+            self._clients_changed.set()
             await client.disconnect()
             _LOGGER.debug("Client disconnected")
 
@@ -412,6 +428,12 @@ class Emulator:
 
                 for msg in msgs:
                     await client.send(Response(request.device_id, request.seq, *msg))
+
+                if self._requests_until_close is not None:
+                    self._requests_until_close -= 1
+                    if self._requests_until_close == 0:
+                        self._requests_until_close = None
+                        break
 
                 await asyncio.sleep(0.001)
 

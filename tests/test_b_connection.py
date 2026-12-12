@@ -120,7 +120,7 @@ async def test_server_disconnect(emulator: Emulator, connection: Connection):
     """Test the server dropping the connection disconnects when reconnect is off."""
     assert connection.state == STATE_CONNECTED
     signal = create_signal(connection.dispatcher, STATE_DISCONNECTED)
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await signal.wait()
     assert connection.state == STATE_DISCONNECTED
@@ -144,7 +144,7 @@ async def test_reconnect(emulator: Emulator):
     )
     assert connection.state == STATE_CONNECTED
 
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await disconnect_signal.wait()
     assert connection.state == STATE_RECONNECTING
@@ -168,7 +168,7 @@ async def test_reconnect_cancelled(emulator: Emulator):
     await connection.connect(
         "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
     )
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await disconnect_signal.wait()
     assert connection.state == STATE_RECONNECTING
@@ -202,7 +202,7 @@ async def test_unhandled_exception_triggers_reconnect(emulator: Emulator):
     await connection.connect(
         "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
     )
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
 
     with patch.object(Response, "factory", side_effect=RuntimeError("simulated")):
         await emulator.send_event(["01"], 0, "DEVICE_POWER_STATE", ["0"])
@@ -214,3 +214,218 @@ async def test_unhandled_exception_triggers_reconnect(emulator: Emulator):
     assert connection.state == STATE_CONNECTED
 
     await connection.disconnect()
+
+
+async def recover_from_drop_during_on_reconnect(
+    emulator: Emulator, fail_when: str
+) -> tuple[Connection, list[tuple[str, bool]]]:
+    """Drop the connection, then drop its replacement while on_reconnect runs.
+
+    The first on_reconnect fails once fail_when has happened, either "dropped"
+    (the second drop is handled, so it fails at once) or "recovered" (the new
+    connection finished recovering, so it fails slowly). Returns the connection and
+    one (state, on_reconnect finished for this connection) entry per
+    STATE_CONNECTED sent.
+    """
+    dispatcher = Dispatcher()
+    calls = 0
+    finished: set[int] = set()
+    sent: list[tuple[str, bool]] = []
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    first_done = asyncio.Event()
+
+    async def on_reconnect():
+        nonlocal calls
+        calls += 1
+        call = calls
+        try:
+            if call == 1:
+                entered.set()
+                await gate.wait()
+                raise TimeoutError("simulated")
+        finally:
+            finished.add(call)
+            if call == 1:
+                first_done.set()
+
+    def on_event(event, *args):
+        if event == STATE_CONNECTED:
+            sent.append((connection.state, calls in finished))
+            if fail_when == "recovered":
+                gate.set()
+        elif (
+            event == STATE_DISCONNECTED and entered.is_set() and fail_when == "dropped"
+        ):
+            gate.set()
+
+    connection = Connection(dispatcher, on_reconnect=on_reconnect)
+    dispatcher.connect(on_event)
+    recovered = create_signal(dispatcher, STATE_CONNECTED)
+
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
+    )
+    await emulator.wait_for_client_count(1)
+    await emulator.drop_clients()
+    await asyncio.wait_for(entered.wait(), 5)
+    await emulator.wait_for_client_count(1)
+    await emulator.drop_clients()
+    await asyncio.wait_for(first_done.wait(), 5)
+    await asyncio.wait_for(recovered.wait(), 5)
+    await asyncio.wait_for(emulator.wait_for_client_count(1), 5)
+    return connection, sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_when", ["dropped", "recovered"])
+async def test_drop_during_on_reconnect(emulator: Emulator, fail_when: str):
+    """Test a connection dropping while on_reconnect runs recovers exactly once.
+
+    The failing on_reconnect belongs to a connection that is already gone, so it
+    must neither report it as connected nor start another reconnect.
+    """
+    connection, sent = await recover_from_drop_during_on_reconnect(emulator, fail_when)
+    try:
+        assert sent == [(STATE_CONNECTED, True)]
+        assert connection.state == STATE_CONNECTED
+        assert emulator.accepted == 3
+    finally:
+        await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_after_drop_during_on_reconnect(emulator: Emulator):
+    """Test disconnect leaves nothing open or reconnecting after such a recovery."""
+    connection, _ = await recover_from_drop_during_on_reconnect(emulator, "dropped")
+    await connection.disconnect()
+    await asyncio.wait_for(emulator.wait_for_client_count(0), 5)
+
+    # Leave time for a reconnect that disconnect() failed to stop.
+    await asyncio.sleep(0.25)
+    assert connection.state == STATE_DISCONNECTED
+    assert emulator.accepted == 3
+    await emulator.wait_for_client_count(0)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_before_drop_is_handled(emulator: Emulator):
+    """Test a disconnect() that runs before the drop is handled is not undone."""
+    connection = Connection(Dispatcher())
+    handled = asyncio.Event()
+    # pylint: disable-next=protected-access
+    original = connection._handle_connection_error
+
+    async def disconnect_first(err: Exception):
+        await connection.disconnect()
+        await original(err)
+        handled.set()
+
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
+    )
+    await emulator.wait_for_client_count(1)
+    with patch.object(connection, "_handle_connection_error", disconnect_first):
+        await emulator.drop_clients()
+        await asyncio.wait_for(handled.wait(), 5)
+
+    await asyncio.sleep(0.25)
+    assert connection.state == STATE_DISCONNECTED
+    assert emulator.accepted == 1
+    await emulator.wait_for_client_count(0)
+
+
+@pytest.mark.asyncio
+async def test_connect_while_reconnecting(emulator: Emulator):
+    """Test connect() raises while reconnecting, leaving the reconnect untouched."""
+    dispatcher = Dispatcher()
+    connection = Connection(dispatcher)
+    disconnect_signal = create_signal(dispatcher, STATE_DISCONNECTED)
+    connect_signal = create_signal(dispatcher, STATE_CONNECTED)
+
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
+    )
+    await emulator.wait_for_client_count(1)
+    await emulator.stop()
+    await disconnect_signal.wait()
+    assert connection.state == STATE_RECONNECTING
+
+    with pytest.raises(ConnectionError, match="Reconnecting"):
+        await connection.connect(
+            "127.0.0.2", port=UNUSED_PORT, timeout=7, reconnect=False
+        )
+    assert connection.state == STATE_RECONNECTING
+    assert (connection.ip, connection.port, connection.timeout) == (
+        "127.0.0.1",
+        emulator.port,
+        1,
+    )
+
+    await emulator.start()
+    await asyncio.wait_for(connect_signal.wait(), 5)
+    assert connection.state == STATE_CONNECTED
+
+    # Still reconnecting automatically.
+    connect_signal = create_signal(dispatcher, STATE_CONNECTED)
+    await emulator.wait_for_client_count(1)
+    await emulator.drop_clients()
+    await asyncio.wait_for(connect_signal.wait(), 5)
+    assert connection.state == STATE_CONNECTED
+
+    await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_without_delay(emulator: Emulator):
+    """Test a reconnect_delay of 0 still reconnects."""
+    connection = Connection(Dispatcher())
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0
+    )
+    await emulator.wait_for_client_count(1)
+    connect_signal = create_signal(connection.dispatcher, STATE_CONNECTED)
+    await emulator.drop_clients()
+    try:
+        await asyncio.wait_for(connect_signal.wait(), 5)
+        assert connection.state == STATE_CONNECTED
+    finally:
+        await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_connect_attempt_fails(emulator: Emulator):
+    """Test disconnect() stops a reconnect whose connect attempt fails just then.
+
+    Before Python 3.12, asyncio.wait_for can swallow a cancellation that arrives as
+    the awaited call fails, which leaves the reconnect looping. The ticks sweep
+    moves the disconnect() across the moment the attempt fails.
+    """
+
+    async def refused(*args, **kwargs):
+        for _ in range(2):
+            await asyncio.sleep(0)
+        raise ConnectionRefusedError
+
+    for ticks in range(8):
+        connection = Connection(Dispatcher())
+        await connection.connect(
+            "127.0.0.1",
+            port=emulator.port,
+            timeout=1,
+            reconnect=True,
+            reconnect_delay=0.01,
+        )
+        await emulator.wait_for_client_count(1)
+        disconnected = create_signal(connection.dispatcher, STATE_DISCONNECTED)
+        with patch("asyncio.open_connection", refused):
+            await emulator.drop_clients()
+            await asyncio.wait_for(disconnected.wait(), 5)
+            for _ in range(ticks):
+                await asyncio.sleep(0)
+            # Not wait_for, and checked afterwards: disconnect() swallows the
+            # cancellation that ends the wait.
+            async with asyncio.timeout(5) as limit:
+                await connection.disconnect()
+            assert not limit.expired()
+        assert connection.state == STATE_DISCONNECTED

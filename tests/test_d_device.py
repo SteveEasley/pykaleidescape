@@ -96,7 +96,7 @@ async def test_disconnect_during_reconnect(emulator: Emulator):
     await device.connect()
     assert device.is_connected
 
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await disconnect_signal.wait()
     assert device.connection.state == const.STATE_RECONNECTING
@@ -392,7 +392,7 @@ async def test_refresh_after_reconnect(emulator: Emulator):
 
     mock_power_on(emulator)
 
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await disconnect_signal.wait()
 
@@ -404,6 +404,133 @@ async def test_refresh_after_reconnect(emulator: Emulator):
     assert device.osd.ui_screen == const.UI_STATE_SCREEN_MOVIE_LIST
 
     await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_drop_after_on_reconnect_queries(emulator: Emulator):
+    """Test a drop right after the post-reconnect queries leaves one connection.
+
+    The refresh finishing on_reconnect must not open a connection beside the
+    reconnect that the drop starts.
+    """
+    mock_power_on(emulator)
+    device = Device(
+        "127.0.0.1",
+        port=emulator.port,
+        timeout=0.5,
+        reconnect=True,
+        reconnect_delay=0.1,
+    )
+    sent: list[bool] = []
+    device.dispatcher.connect(
+        lambda event, *args: (
+            sent.append(device.is_connected) if event == const.STATE_CONNECTED else None
+        )
+    )
+    recovered = create_signal(device.dispatcher, const.STATE_CONNECTED)
+
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+    emulator.close_after_requests(2)
+    await emulator.drop_clients()
+    await asyncio.wait_for(recovered.wait(), 5)
+
+    try:
+        await asyncio.wait_for(emulator.wait_for_client_count(1), 5)
+        assert sent == [True]
+        assert emulator.accepted == 3
+    finally:
+        await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_on_reconnect(emulator: Emulator):
+    """Test disconnect() while on_reconnect runs is not undone by its refresh."""
+    device = Device(
+        "127.0.0.1", port=emulator.port, reconnect=True, reconnect_delay=0.1
+    )
+    done = asyncio.Event()
+    original = device.connection._on_reconnect  # pylint: disable=protected-access
+    assert original is not None
+    get_readiness = device._get_system_readiness_state  # pylint: disable=protected-access
+
+    async def disconnect_after_queries():
+        result = await get_readiness()
+        await device.disconnect()
+        return result
+
+    async def on_reconnect():
+        try:
+            await original()
+        finally:
+            done.set()
+
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+    with (
+        patch.object(device.connection, "_on_reconnect", on_reconnect),
+        patch.object(device, "_get_system_readiness_state", disconnect_after_queries),
+    ):
+        await emulator.drop_clients()
+        await asyncio.wait_for(done.wait(), 5)
+
+    assert device.connection.state == const.STATE_DISCONNECTED
+    await asyncio.wait_for(emulator.wait_for_client_count(0), 5)
+    assert emulator.accepted == 2
+
+
+@pytest.mark.asyncio
+async def test_connect_and_refresh_while_reconnecting(emulator: Emulator):
+    """Test connect() and refresh() raise while reconnecting."""
+    device = Device(
+        "127.0.0.1", port=emulator.port, reconnect=True, reconnect_delay=0.1
+    )
+    disconnect_signal = create_signal(device.dispatcher, const.STATE_DISCONNECTED)
+
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+    await emulator.stop()
+    await disconnect_signal.wait()
+    assert device.connection.state == const.STATE_RECONNECTING
+
+    with pytest.raises(ConnectionError, match="Reconnecting"):
+        await device.connect()
+    with pytest.raises(ConnectionError, match="Reconnecting"):
+        await device.refresh()
+    assert device.connection.state == const.STATE_RECONNECTING
+
+    await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_connect_does_not_reconnect(emulator: Emulator, device: Device):
+    """Test the refresh ending connect() does not undo a disconnect."""
+    send_syslog = device._send_syslog_identification  # pylint: disable=protected-access
+
+    async def disconnect_after_syslog():
+        await send_syslog()
+        await device.disconnect()
+
+    with patch.object(device, "_send_syslog_identification", disconnect_after_syslog):
+        await device.connect()
+
+    assert not device.is_connected
+    await asyncio.wait_for(emulator.wait_for_client_count(0), 5)
+    assert emulator.accepted == 1
+
+
+@pytest.mark.asyncio
+async def test_power_event_does_not_connect(emulator: Emulator, device: Device):
+    """Test handling an event never opens a connection."""
+    event = messages.Response.factory(
+        f"{LOCAL_CPDID}/!/000:{messages.DevicePowerState.name}:1:/1"
+    )
+
+    await device._handle_event(event)  # pylint: disable=protected-access
+
+    assert device.power.state == const.DEVICE_POWER_STATE_ON
+    assert not device.is_connected
+    assert emulator.accepted == 0
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,9 @@ class Connection:
         if self._state == const.STATE_CONNECTED:
             return
 
+        if self._state == const.STATE_RECONNECTING:
+            raise ConnectionError("Reconnecting to the device in the background")
+
         self._ip = ip
         self._port = port
         self._timeout = timeout
@@ -108,10 +111,12 @@ class Connection:
     async def _connect(self) -> None:
         """Connect to server."""
         try:
-            connection = asyncio.open_connection(self._ip, self._port)
-            self._reader, self._writer = await asyncio.wait_for(
-                connection, self._timeout
-            )
+            # Not wait_for: before 3.12 it can swallow a cancellation that arrives as
+            # the attempt fails, so disconnect() would not stop the reconnect.
+            async with asyncio.timeout(self._timeout):
+                self._reader, self._writer = await asyncio.open_connection(
+                    self._ip, self._port
+                )
         except ConnectionError:
             # Don't allow subclasses of ConnectionError to be cast as OSErrors below
             raise
@@ -159,7 +164,8 @@ class Connection:
 
     async def _handle_connection_error(self, err: Exception):
         """Handle connection failures and schedule reconnect."""
-        if self._reconnect_task:
+        # Anything else means disconnect() or another handler already dealt with it.
+        if self._state != const.STATE_CONNECTED:
             return
 
         await self._disconnect()
@@ -177,26 +183,32 @@ class Connection:
 
     async def _reconnect(self):
         """Reconnect to server."""
-        assert self._reconnect_delay
+        assert self._reconnect_delay is not None
         try:
-            while self._state != const.STATE_CONNECTED:
+            while True:
                 try:
                     await self._connect()
+                    break
                 except ConnectionError as err:
                     _LOGGER.warning("Failed reconnect to %s with '%s'", self._ip, err)
                     await self._disconnect()
                     await asyncio.sleep(self._reconnect_delay)
-                else:
-                    self._reconnect_task = None
-                    if self._on_reconnect:
-                        try:
-                            await self._on_reconnect()
-                        except Exception:  # pylint: disable=broad-except
-                            _LOGGER.exception(
-                                "Post-reconnect callback failed for %s", self._ip
-                            )
-                    self._dispatcher.send(const.STATE_CONNECTED)
-                    _LOGGER.info("Reconnected to %s", self._ip)
+
+            writer = self._writer
+            # Cleared before the callback so that it can call disconnect() without
+            # cancelling itself. A drop during the callback starts a new task.
+            self._reconnect_task = None
+            if self._on_reconnect:
+                try:
+                    await self._on_reconnect()
+                except Exception:  # pylint: disable=broad-except
+                    _LOGGER.exception("Post-reconnect callback failed for %s", self._ip)
+
+            # Only report the connection this task made; it may have dropped or been
+            # replaced.
+            if self._writer is writer:
+                self._dispatcher.send(const.STATE_CONNECTED)
+                _LOGGER.info("Reconnected to %s", self._ip)
         except Exception:  # pylint: disable=broad-except
             _LOGGER.exception("Unhandled exception in reconnect")
             raise

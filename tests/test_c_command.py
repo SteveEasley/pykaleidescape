@@ -116,7 +116,7 @@ async def test_command_fails_while_reconnecting(emulator: Emulator):
     await connection.connect(
         "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
     )
-    await emulator.wait_for_client()
+    await emulator.wait_for_client_count(1)
     await emulator.stop()
     await disconnect_signal.wait()
     assert connection.state == const.STATE_RECONNECTING
