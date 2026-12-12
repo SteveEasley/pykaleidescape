@@ -113,8 +113,6 @@ class Connection:
     async def _connect(self) -> None:
         """Connect to server."""
         try:
-            # Not wait_for: before 3.12 it can swallow a cancellation that arrives as
-            # the attempt fails, so disconnect() would not stop the reconnect.
             async with asyncio.timeout(self._timeout):
                 self._reader, self._writer = await asyncio.open_connection(
                     self._ip, self._port
@@ -167,11 +165,9 @@ class Connection:
 
     async def _handle_connection_error(self, err: Exception):
         """Handle connection failures and schedule reconnect."""
-        # Anything else means disconnect() or another handler already dealt with it.
         if self._state != const.STATE_CONNECTED:
             return
 
-        # Judged here, before awaiting, so the time spent handling the drop does not count.
         assert self._reconnect_delay is not None
         short_lived = time.monotonic() - self._connected_at < self._reconnect_delay
 
@@ -189,11 +185,9 @@ class Connection:
         self._dispatcher.send(const.STATE_DISCONNECTED)
 
     async def _reconnect(self, short_lived: bool):
-        """Reconnect to server, after a pause if the dropped connection was short-lived."""
+        """Reconnect to server."""
         assert self._reconnect_delay is not None
         try:
-            # Without this a device that accepts connections and then drops them
-            # would be retried continuously.
             if short_lived:
                 await asyncio.sleep(self._reconnect_delay)
 
@@ -207,8 +201,7 @@ class Connection:
                     await asyncio.sleep(self._reconnect_delay)
 
             writer = self._writer
-            # Cleared before the callback so that it can call disconnect() without
-            # cancelling itself. A drop during the callback starts a new task.
+            # Cleared first so the callback can call disconnect() without cancelling itself.
             self._reconnect_task = None
             if self._on_reconnect:
                 try:
@@ -216,8 +209,6 @@ class Connection:
                 except Exception:  # pylint: disable=broad-except
                     _LOGGER.exception("Post-reconnect callback failed for %s", self._ip)
 
-            # Only report the connection this task made; it may have dropped or been
-            # replaced.
             if self._writer is writer:
                 self._dispatcher.send(const.STATE_CONNECTED)
                 _LOGGER.info("Reconnected to %s", self._ip)
