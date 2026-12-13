@@ -647,6 +647,8 @@ async def test_failed_attempts_are_retried_once_per_delay(emulator: Emulator):
         assert times[refused_count - 1] - times[0] >= (refused_count - 1) * delay - 0.02
     finally:
         await connection.disconnect()
+
+
 @pytest.mark.asyncio
 async def test_event_callback_error_is_logged(caplog):
     """Event callback errors are logged with their traceback."""
