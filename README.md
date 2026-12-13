@@ -111,6 +111,9 @@ All commands are async methods on `Device` and must be awaited.
 
 - `await device.play()`
 - `await device.pause()`
+- `await device.play_or_pause()`
+- `await device.pause_on()`
+- `await device.pause_off()`
 - `await device.stop()`
 - `await device.next()`
 - `await device.previous()`
@@ -123,7 +126,7 @@ All commands are async methods on `Device` and must be awaited.
 - `await device.select()`
 - `await device.up()` / `await device.down()`
 - `await device.left()` / `await device.right()`
-- `await device.cancel()`
+- `await device.cancel()` / `await device.back()`
 - `await device.status_and_settings()`
 - `await device.intermission_toggle()`
 - `await device.go_movie_list()`
@@ -131,6 +134,10 @@ All commands are async methods on `Device` and must be awaited.
 - `await device.go_movies()`
 - `await device.go_movie_covers()`
 - `await device.menu_toggle()`
+- `await device.menu_on()` / `await device.menu_off()`
+- `await device.page_up()` / `await device.page_down()`
+- `await device.details()`
+- `await device.go_search()`
 
 **System info & content**
 
