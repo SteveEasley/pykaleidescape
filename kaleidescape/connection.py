@@ -251,8 +251,6 @@ class Connection:
 
     async def disconnect(self):
         """Disconnect from server."""
-        for request in self._pending_requests.values():
-            request.fail(RequestOutcomeUnknownError("Connection closed before reply"))
         if self._state == const.STATE_DISCONNECTED:
             return
 
@@ -282,6 +280,8 @@ class Connection:
             self._writer = None
 
         self._reader = None
+        for request in self._pending_requests.values():
+            request.fail(RequestOutcomeUnknownError("Connection closed before reply"))
         self._pending_requests.clear()
 
     async def send(self, request: Request) -> Response:

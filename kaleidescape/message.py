@@ -96,17 +96,12 @@ class MessageParser:
             char = self.message[pos]
             if escaped:
                 if char == "d":
-                    digits = self.message[pos + 1 : pos + 4]
-                    if (
-                        len(digits) != 3
-                        or not digits.isascii()
-                        or not digits.isdigit()
-                        or int(digits) > 255
-                    ):
+                    try:
+                        field += chr(int(self.message[pos + 1 : pos + 4]))
+                    except ValueError as err:
                         raise MessageParseError(
                             const.ERROR_INVALID_PARAMETER, self.message
-                        )
-                    field += chr(int(digits))
+                        ) from err
                     pos = pos + 3
                 elif char == "r":
                     field += "\r"
