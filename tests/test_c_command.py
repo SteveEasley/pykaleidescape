@@ -20,7 +20,7 @@ from kaleidescape.error import (
 )
 
 from . import create_signal
-from .emulator import Emulator, NoResponse
+from .emulator import Client, Emulator, NoResponse
 
 # pylint: disable=unused-argument
 
@@ -174,8 +174,6 @@ async def test_request_routing_and_field_escaping(emulator, connection):
 @pytest.mark.asyncio
 async def test_request_matches_zero_padded_serial_reply(emulator, connection):
     """A device can reply using a padded version of the requested serial."""
-    from .emulator import Client
-
     emulator.register_mock_command(("#144B",), messages.SendEvent.name, (0, None))
 
     send = Client.send
