@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
@@ -168,6 +169,26 @@ async def test_request_routing_and_field_escaping(emulator, connection):
     request = emulator.requests_named(messages.SendEvent.name)[-1]
     assert request.device_id == serial
     assert request.fields == fields
+
+
+@pytest.mark.asyncio
+async def test_request_matches_zero_padded_serial_reply(emulator, connection):
+    """A device can reply using a padded version of the requested serial."""
+    from .emulator import Client
+
+    emulator.register_mock_command(("#144B",), messages.SendEvent.name, (0, None))
+
+    send = Client.send
+
+    async def padded_response(client, response):
+        if response.device_id == "#144B":
+            response.device_id = "#00000000144B"
+        await send(client, response)
+
+    with patch.object(Client, "send", padded_response):
+        responses = await messages.SendEvent(device_id="#144B").send(connection)
+
+    assert responses[0].device_id == "#00000000144B"
 
 
 @pytest.mark.asyncio
