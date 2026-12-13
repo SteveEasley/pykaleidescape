@@ -302,6 +302,10 @@ class Device:
         """Send go_movie_collections command."""
         await self._send(messages.GoMovieCollections)
 
+    async def go_movie_collection(self, name: str) -> None:
+        """Display the movie collection with the exact given name."""
+        await self._send(messages.GoMovieCollection, 0, [name])
+
     async def go_movies(self) -> None:
         """Send go_movies command."""
         await self._send(messages.GoMovies)
@@ -309,6 +313,18 @@ class Device:
     async def go_movie_covers(self) -> None:
         """Send go_movie_covers command."""
         await self._send(messages.GoMovieCovers)
+
+    async def go_movie_store(self) -> None:
+        """Display the Movie Store."""
+        await self._send(messages.GoMovieStore)
+
+    async def go_screen_saver(self) -> None:
+        """Display the screen saver without interrupting playback."""
+        await self._send(messages.GoScreenSaver)
+
+    async def stop_screen_saver(self) -> None:
+        """Dismiss the screen saver."""
+        await self._send(messages.StopScreenSaver)
 
     async def menu_toggle(self) -> None:
         """Send menu toggle command."""
@@ -341,6 +357,25 @@ class Device:
     async def go_search(self) -> None:
         """Send GO_SEARCH command."""
         await self._send(messages.GoSearch)
+
+    async def get_user_input(self) -> messages.UserInput:
+        """Return the current input type, prompt text, and entry."""
+        res = await self._send(messages.GetUserInput)
+        return cast(messages.UserInput, res)
+
+    async def keyboard_literal(self, character: str) -> None:
+        """Send one printable ASCII character to the onscreen keyboard."""
+        if len(character) != 1 or not 32 <= ord(character) <= 126:
+            raise ValueError("Character must be one printable ASCII character")
+        await self._send(messages.KeyboardLiteral, 0, [character])
+
+    async def backspace(self) -> None:
+        """Delete the last character from the current user input."""
+        await self._send(messages.Backspace)
+
+    async def set_user_input_entry(self, entry: str) -> None:
+        """Replace the complete input entry on a Strato or Alto player."""
+        await self._send(messages.SetUserInputEntry, 0, [entry])
 
     async def menu_on(self) -> None:
         """Send KALEIDESCAPE_MENU_ON command."""
