@@ -263,6 +263,14 @@ def test_message_request_with_fields():
     assert message.type == MESSAGE_TYPE_REQUEST
 
 
+def test_request_serializes_zone_and_updated_sequence():
+    """Serialization reflects the target zone and the current sequence."""
+    request = messages.GetAvailableDevices(zone=2, device_id="#144B")
+    assert str(request) == "#144B.02/!/GET_AVAILABLE_DEVICES:"
+    request.seq = 4
+    assert str(request) == "#144B.02/4/GET_AVAILABLE_DEVICES:"
+
+
 def test_message_get_available_devices():
     """Test message request as GET_AVAILABLE_DEVICES."""
     message = messages.GetAvailableDevices()
