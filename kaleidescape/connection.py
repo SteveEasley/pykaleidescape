@@ -24,6 +24,20 @@ SEPARATOR = "\n"
 SEPARATOR_BYTES = SEPARATOR.encode("latin-1")
 
 
+def _enable_keepalive(sock: socket.socket) -> None:
+    """Have the OS drop a connection whose peer went silent for about a minute."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for name, value in (
+        ("TCP_KEEPIDLE", 30),
+        ("TCP_KEEPALIVE", 30),
+        ("TCP_KEEPINTVL", 10),
+        ("TCP_KEEPCNT", 3),
+        ("TCP_USER_TIMEOUT", 60_000),
+    ):
+        if (option := getattr(socket, name, None)) is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, option, value)
+
+
 class Connection:
     """Class handling network connection to hardware device."""
 
@@ -117,6 +131,8 @@ class Connection:
                 self._reader, self._writer = await asyncio.open_connection(
                     self._ip, self._port
                 )
+                with contextlib.suppress(OSError):
+                    _enable_keepalive(self._writer.get_extra_info("socket"))
         except ConnectionError:
             # Don't allow subclasses of ConnectionError to be cast as OSErrors below
             raise

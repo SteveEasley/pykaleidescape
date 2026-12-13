@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import socket
 from unittest.mock import patch
 
 import pytest
@@ -428,6 +429,70 @@ async def test_disconnect_while_connect_attempt_fails(emulator: Emulator):
                 await connection.disconnect()
             assert not limit.expired()
         assert connection.state == STATE_DISCONNECTED
+
+
+def assert_keepalive(sock: socket.socket) -> None:
+    """Assert keepalive is on, with the expected timings where the platform has them."""
+    assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+    expected = {
+        "TCP_KEEPIDLE": 30,
+        "TCP_KEEPALIVE": 30,
+        "TCP_KEEPINTVL": 10,
+        "TCP_KEEPCNT": 3,
+        "TCP_USER_TIMEOUT": 60_000,
+    }
+    for name, value in expected.items():
+        if hasattr(socket, name):
+            assert sock.getsockopt(socket.IPPROTO_TCP, getattr(socket, name)) == value
+
+
+@pytest.mark.asyncio
+async def test_keepalive_on_every_connection(emulator: Emulator):
+    """Test keepalive is enabled on the first connection and on a reconnect."""
+    real_open_connection = asyncio.open_connection
+    sockets: list[socket.socket] = []
+
+    async def open_connection(*args, **kwargs):
+        reader, writer = await real_open_connection(*args, **kwargs)
+        sockets.append(writer.get_extra_info("socket"))
+        return reader, writer
+
+    connection = Connection(Dispatcher())
+    try:
+        with patch("asyncio.open_connection", open_connection):
+            await connection.connect(
+                "127.0.0.1",
+                port=emulator.port,
+                timeout=1,
+                reconnect=True,
+                reconnect_delay=0,
+            )
+            assert len(sockets) == 1
+            assert_keepalive(sockets[0])
+
+            await emulator.wait_for_client_count(1)
+            connected = create_signal(connection.dispatcher, STATE_CONNECTED)
+            await emulator.drop_clients()
+            await asyncio.wait_for(connected.wait(), 5)
+            assert len(sockets) == 2
+            assert_keepalive(sockets[1])
+    finally:
+        await connection.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_connect_succeeds_when_keepalive_fails(emulator: Emulator):
+    """Test a socket that refuses keepalive options does not fail the connect."""
+    connection = Connection(Dispatcher())
+    try:
+        with patch(
+            "kaleidescape.connection._enable_keepalive",
+            side_effect=OSError(errno.EINVAL),
+        ):
+            await connection.connect("127.0.0.1", port=emulator.port, timeout=1)
+        assert connection.state == STATE_CONNECTED
+    finally:
+        await connection.disconnect()
 
 
 class FakeClock:
