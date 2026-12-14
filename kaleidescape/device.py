@@ -12,6 +12,7 @@ from . import message as messages
 from ._version import __version__
 from .connection import Connection
 from .dispatcher import Dispatcher
+from .error import RequestNotSentError, RequestOutcomeUnknownError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ class Device:
         self._update_system_readiness_state(
             cast(messages.SystemReadinessState, results[1])
         )
-        await self._refresh_state()
+        await self._refresh_state(require_answers=True)
 
     async def refresh(self) -> None:
         """Sync device state, connecting first if needed."""
@@ -141,8 +142,12 @@ class Device:
         await self._refresh_state()
 
     # noinspection PyTypeChecker
-    async def _refresh_state(self) -> None:
-        """Sync device state over the current connection, never opening one."""
+    async def _refresh_state(self, *, require_answers: bool = False) -> None:
+        """Sync device state over the current connection, never opening one.
+
+        With require_answers, raise once the answered queries are applied if one
+        got no answer; a refusal is an answer.
+        """
         if self.power.state != const.DEVICE_POWER_STATE_ON or self.is_server_only:
             return
 
@@ -193,6 +198,11 @@ class Device:
             self._update_cinemascape_mode(_cast(messages.CinemascapeMode, results[6]))
         else:
             _LOGGER.warning("Refresh query failed: %s", results[6])
+
+        if require_answers:
+            for result in results:
+                if isinstance(result, RequestNotSentError | RequestOutcomeUnknownError):
+                    raise result
 
         if self.movie.play_status != const.PLAY_STATUS_NONE and self.osd.highlighted:
             res1 = await self.get_content_details(self.osd.highlighted)

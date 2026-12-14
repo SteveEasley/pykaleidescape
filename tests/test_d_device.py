@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from typing import Any
 from unittest.mock import patch
 
@@ -590,3 +591,150 @@ async def test_refresh_partial_failure(emulator: Emulator, device: Device):
     assert device.automation.cinemascape_mode == const.CINEMASCAPE_MODE_ANAMORPHIC
     # Fetched only after the gathered queries, so refresh carried on past the error.
     assert device.automation.cinemascape_mask == 175
+
+
+def reconnecting_device(emulator: Emulator) -> tuple[Device, list[tuple[str, str]]]:
+    """Return a device that reconnects and a log of its state at each STATE_CONNECTED."""
+    device = Device(
+        "127.0.0.1",
+        port=emulator.port,
+        timeout=0.2,
+        reconnect=True,
+        reconnect_delay=0.05,
+    )
+    sent: list[tuple[str, str]] = []
+    device.dispatcher.connect(
+        lambda event, *args: (
+            sent.append((device.power.state, device.movie.play_status))
+            if event == const.STATE_CONNECTED
+            else None
+        )
+    )
+    return device, sent
+
+
+def answer_after_first_attempt(
+    emulator: Emulator, device: Device, getter: str, name: str, answer: tuple
+) -> AbstractContextManager[Any]:
+    """Make the emulator answer request name once the device's getter ran, unanswered."""
+    original = getattr(device, getter)
+
+    async def get_then_answer():
+        try:
+            return await original()
+        finally:
+            emulator.register_mock_command(("01",), name, answer)
+
+    return patch.object(device, getter, get_then_answer)
+
+
+@pytest.mark.asyncio
+async def test_reconnect_retries_unanswered_power_query(emulator: Emulator):
+    """Test a reconnect whose first queries go unanswered is retried until current.
+
+    STATE_CONNECTED is sent once, after the player answered, on the same connection.
+    """
+    mock_power_on(emulator)
+    device, sent = reconnecting_device(emulator)
+    recovered = create_signal(device.dispatcher, const.STATE_CONNECTED)
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+
+    emulator.register_mock_command(("01",), messages.GetDevicePowerState.name, [])
+    try:
+        with answer_after_first_attempt(
+            emulator,
+            device,
+            "_get_device_power_state",
+            messages.GetDevicePowerState.name,
+            (SUCCESS, messages.DevicePowerState.name, ["0", "0"]),
+        ):
+            await emulator.drop_clients()
+            await asyncio.wait_for(recovered.wait(), 5)
+
+        assert sent == [(const.DEVICE_POWER_STATE_STANDBY, const.PLAY_STATUS_NONE)]
+        assert emulator.accepted == 2
+    finally:
+        await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_retries_unanswered_query_despite_refusal(emulator: Emulator):
+    """Test one unanswered gathered query is retried although a later one is refused.
+
+    The cinemascape mask query is refused (028) and only sent after the gathered
+    ones, so it must not hide the missing answer.
+    """
+    mock_power_on(emulator)
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetCinemascapeMode.name,
+        (SUCCESS, messages.CinemascapeMode.name, ["1"]),
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetCinemascapeMask.name,
+        (SUCCESS, messages.CinemascapeMask.name, ["175"]),
+    )
+    device, sent = reconnecting_device(emulator)
+    recovered = create_signal(device.dispatcher, const.STATE_CONNECTED)
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+
+    emulator.register_mock_command(("01",), messages.GetPlayStatus.name, [])
+    emulator.register_mock_command(
+        ("01",), messages.GetCinemascapeMask.name, (ERROR_INCOMPATIBLE_VIDEO_CONFIG,)
+    )
+    try:
+        with answer_after_first_attempt(
+            emulator,
+            device,
+            "_get_play_status",
+            messages.GetPlayStatus.name,
+            (SUCCESS, messages.PlayStatus.name, play_status_fields("2")),
+        ):
+            await emulator.drop_clients()
+            await asyncio.wait_for(recovered.wait(), 5)
+
+        assert sent == [(const.DEVICE_POWER_STATE_ON, const.PLAY_STATUS_PLAYING)]
+        assert emulator.accepted == 2
+    finally:
+        await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_does_not_retry_refused_query(emulator: Emulator):
+    """Test a refused query after a reconnect is an answer: no retry, then connected.
+
+    The refresh also carries on past it, to the cinemascape mask query.
+    """
+    mock_power_on(emulator)
+    emulator.register_mock_command(
+        ("01",), messages.GetScreenMask2.name, (ERROR_INCOMPATIBLE_VIDEO_CONFIG,)
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetCinemascapeMode.name,
+        (SUCCESS, messages.CinemascapeMode.name, ["1"]),
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetCinemascapeMask.name,
+        (SUCCESS, messages.CinemascapeMask.name, ["175"]),
+    )
+    device, sent = reconnecting_device(emulator)
+    recovered = create_signal(device.dispatcher, const.STATE_CONNECTED)
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+
+    await emulator.drop_clients()
+    try:
+        await asyncio.wait_for(recovered.wait(), 5)
+        await asyncio.sleep(0.25)
+
+        assert sent == [(const.DEVICE_POWER_STATE_ON, const.PLAY_STATUS_NONE)]
+        assert len(emulator.requests_named(messages.GetScreenMask2.name)) == 2
+        assert len(emulator.requests_named(messages.GetCinemascapeMask.name)) == 2
+        assert emulator.accepted == 2
+    finally:
+        await device.disconnect()
