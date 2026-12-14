@@ -131,8 +131,11 @@ All commands are async methods on `Device` and must be awaited.
 - `await device.intermission_toggle()`
 - `await device.go_movie_list()`
 - `await device.go_movie_collections()`
+- `await device.go_movie_collection(name)` – open a collection by its exact name. If the name does not match, the player opens the collections view.
 - `await device.go_movies()`
 - `await device.go_movie_covers()`
+- `await device.go_movie_store()`
+- `await device.go_screen_saver()` / `await device.stop_screen_saver()`
 - `await device.menu_toggle()`
 - `await device.menu_on()` / `await device.menu_off()`
 - `await device.page_up()` / `await device.page_down()`
@@ -174,6 +177,14 @@ The library is event-driven: incoming protocol messages are parsed into response
 
 - Callbacks may be async or sync callables.
 - Events include power changes, system readiness updates, UI state changes, user-defined events (for volume integration), and more.
+- When an input prompt or its entry changes, subscribers receive `const.USER_INPUT` and a list of three strings. For example, `["01", "Search", "Alien"]` carries the input type, prompt, and current entry.
+
+**On-screen text entry**
+
+- `state = await device.get_user_input()` – read the active prompt. The `UserInput` response exposes `field_type` (0 for no prompt, 1 for alphanumeric, 2 for numeric), `field_prompt` (the prompt text), and `field_entry` (the current text).
+- `await device.keyboard_literal(character)` – enter one printable ASCII character, including a space. Other strings raise `ValueError`.
+- `await device.backspace()` – delete the last character of the current entry.
+- `await device.set_user_input_entry(entry)` – replace the whole entry on Strato and Alto players.
 
 ## Async usage
 

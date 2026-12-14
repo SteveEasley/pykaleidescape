@@ -852,6 +852,34 @@ class UiState(Response):
         return self.index[const.UI_STATE_SAVER][int(self._fields[3])]
 
 
+class GetUserInput(Request):
+    """Request the current user input prompt and entry."""
+
+    name = f"GET_{const.USER_INPUT}"
+
+
+@register
+class UserInput(Response):
+    """User input state returned by GET_USER_INPUT or sent as an event."""
+
+    name = const.USER_INPUT
+
+    @property
+    def field_type(self) -> int:
+        """Return 0 for no prompt, 1 for alphanumeric, or 2 for numeric."""
+        return int(self._fields[0])
+
+    @property
+    def field_prompt(self) -> str:
+        """Return the prompt text."""
+        return self._fields[1]
+
+    @property
+    def field_entry(self) -> str:
+        """Return the current entry."""
+        return self._fields[2]
+
+
 class GetPlayingTitleName(Request):
     """Class for GET_PLAYING_TITLE_NAME messages."""
 
@@ -1485,6 +1513,12 @@ class GoMovieCollections(Request):
     name = const.GO_MOVIE_COLLECTIONS
 
 
+class GoMovieCollection(Request):
+    """Display a named movie collection."""
+
+    name = const.GO_MOVIE_COLLECTION
+
+
 class GoMovies(Request):
     """Class for GO_MOVIES messages."""
 
@@ -1495,6 +1529,24 @@ class GoMovieCovers(Request):
     """Class for GO_MOVIE_COVERS messages."""
 
     name = const.GO_MOVIE_COVERS
+
+
+class GoMovieStore(Request):
+    """Display the Movie Store."""
+
+    name = const.GO_MOVIE_STORE
+
+
+class GoScreenSaver(Request):
+    """Display the screen saver without interrupting playback."""
+
+    name = const.GO_SCREEN_SAVER
+
+
+class StopScreenSaver(Request):
+    """Dismiss the screen saver."""
+
+    name = const.STOP_SCREEN_SAVER
 
 
 class MenuToggle(Request):
@@ -1543,6 +1595,24 @@ class GoSearch(Request):
     """Class for GO_SEARCH messages."""
 
     name = const.GO_SEARCH
+
+
+class KeyboardLiteral(Request):
+    """Send a literal character to the onscreen keyboard."""
+
+    name = const.KEYBOARD_LITERAL
+
+
+class Backspace(Request):
+    """Delete the last character from the current input."""
+
+    name = const.BACKSPACE
+
+
+class SetUserInputEntry(Request):
+    """Set the current user input entry on Strato or Alto."""
+
+    name = const.SET_USER_INPUT_ENTRY
 
 
 class MenuOn(Request):
