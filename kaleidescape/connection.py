@@ -236,11 +236,18 @@ class Connection:
             writer = self._writer
             # Cleared first so the callback can call disconnect() without cancelling itself.
             self._reconnect_task = None
-            if self._on_reconnect:
+            while self._on_reconnect and self._writer is writer:
                 try:
                     await self._on_reconnect()
+                except (RequestNotSentError, RequestOutcomeUnknownError) as err:
+                    _LOGGER.warning(
+                        "Post-reconnect refresh of %s failed: %s", self._ip, err
+                    )
+                    await asyncio.sleep(self._reconnect_delay)
+                    continue
                 except Exception:  # pylint: disable=broad-except
                     _LOGGER.exception("Post-reconnect callback failed for %s", self._ip)
+                break
 
             if self._writer is writer:
                 self._dispatcher.send(const.STATE_CONNECTED)

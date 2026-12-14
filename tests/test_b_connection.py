@@ -8,8 +8,18 @@ from unittest.mock import patch
 import pytest
 
 from kaleidescape.connection import Connection
-from kaleidescape.const import STATE_CONNECTED, STATE_DISCONNECTED, STATE_RECONNECTING
+from kaleidescape.const import (
+    ERROR_INCOMPATIBLE_VIDEO_CONFIG,
+    STATE_CONNECTED,
+    STATE_DISCONNECTED,
+    STATE_RECONNECTING,
+)
 from kaleidescape.dispatcher import Dispatcher
+from kaleidescape.error import (
+    MessageError,
+    RequestNotSentError,
+    RequestOutcomeUnknownError,
+)
 from kaleidescape.message import Response
 
 from . import create_signal
@@ -306,6 +316,126 @@ async def test_disconnect_after_drop_during_on_reconnect(emulator: Emulator):
     assert connection.state == STATE_DISCONNECTED
     assert emulator.accepted == 3
     await emulator.wait_for_client_count(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "retried"),
+    [
+        (RequestNotSentError("simulated"), True),
+        (RequestOutcomeUnknownError("simulated"), True),
+        (MessageError(ERROR_INCOMPATIBLE_VIDEO_CONFIG), False),
+        (ValueError("simulated"), False),
+    ],
+    ids=["not_sent", "outcome_unknown", "refusal", "other"],
+)
+async def test_on_reconnect_retried_only_without_answer(
+    emulator: Emulator, caplog, error: Exception, retried: bool
+):
+    """Test only a missing answer repeats on_reconnect on the same connection.
+
+    STATE_CONNECTED is sent once, after the last call, with no extra connection.
+    """
+    dispatcher = Dispatcher()
+    calls = 0
+    sent: list[int] = []
+
+    async def on_reconnect():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise error
+
+    dispatcher.connect(
+        lambda event, *args: sent.append(calls) if event == STATE_CONNECTED else None
+    )
+    connection = Connection(dispatcher, on_reconnect=on_reconnect)
+    recovered = create_signal(dispatcher, STATE_CONNECTED)
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
+    )
+    await emulator.wait_for_client_count(1)
+    await emulator.drop_clients()
+    await asyncio.wait_for(recovered.wait(), 5)
+
+    try:
+        await asyncio.sleep(0.25)
+        assert calls == (2 if retried else 1)
+        assert sent == [calls]
+        assert emulator.accepted == 2
+        assert any(r.exc_info for r in caplog.records) != retried
+    finally:
+        await connection.disconnect()
+
+
+async def leave_on_reconnect_waiting_to_retry(
+    emulator: Emulator, leave: str
+) -> tuple[Connection, list[str], list[int]]:
+    """Make the first on_reconnect fail, then "drop" or "disconnect" while it waits.
+
+    Returns the connection, the signals sent and one entry per on_reconnect call
+    made, after twice the retry delay.
+    """
+    dispatcher = Dispatcher()
+    events: list[str] = []
+    calls: list[int] = []
+    entered = asyncio.Event()
+
+    async def on_reconnect():
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            entered.set()
+            raise RequestOutcomeUnknownError("simulated")
+
+    dispatcher.connect(lambda event, *args: events.append(event))
+    connection = Connection(dispatcher, on_reconnect=on_reconnect)
+    await connection.connect(
+        "127.0.0.1", port=emulator.port, timeout=1, reconnect=True, reconnect_delay=0.1
+    )
+    await emulator.wait_for_client_count(1)
+    await emulator.drop_clients()
+    await asyncio.wait_for(entered.wait(), 5)
+    await emulator.wait_for_client_count(1)
+    if leave == "drop":
+        await emulator.drop_clients()
+        await asyncio.wait_for(emulator.wait_for_client_count(1), 5)
+    else:
+        await connection.disconnect()
+    await asyncio.sleep(0.25)
+    return connection, events, calls
+
+
+@pytest.mark.asyncio
+async def test_drop_while_waiting_to_retry_on_reconnect(emulator: Emulator):
+    """Test a drop while waiting to retry leaves the old connection's retry dead.
+
+    Only the replacement connection runs on_reconnect again, once, and reports it.
+    """
+    connection, events, calls = await leave_on_reconnect_waiting_to_retry(
+        emulator, "drop"
+    )
+    try:
+        assert calls == [1, 2]
+        assert events == [STATE_DISCONNECTED, STATE_DISCONNECTED, STATE_CONNECTED]
+        assert connection.state == STATE_CONNECTED
+        assert emulator.accepted == 3
+    finally:
+        await connection.disconnect()
+    await asyncio.wait_for(emulator.wait_for_client_count(0), 5)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_waiting_to_retry_on_reconnect(emulator: Emulator):
+    """Test disconnect() while waiting to retry stops for good, leaving nothing open."""
+    connection, events, calls = await leave_on_reconnect_waiting_to_retry(
+        emulator, "disconnect"
+    )
+
+    assert calls == [1]
+    assert events == [STATE_DISCONNECTED, STATE_DISCONNECTED]
+    assert connection.state == STATE_DISCONNECTED
+    assert emulator.accepted == 2
+    await asyncio.wait_for(emulator.wait_for_client_count(0), 5)
 
 
 @pytest.mark.asyncio
