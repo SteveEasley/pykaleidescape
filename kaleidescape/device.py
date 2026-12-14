@@ -204,7 +204,9 @@ class Device:
                 if isinstance(result, RequestNotSentError | RequestOutcomeUnknownError):
                     raise result
 
-        if self.movie.play_status != const.PLAY_STATUS_NONE and self.osd.highlighted:
+        if self.movie.play_status == const.PLAY_STATUS_NONE:
+            self._update_content_details()
+        elif self.osd.highlighted:
             res1 = await self.get_content_details(self.osd.highlighted)
             self._update_content_details(cast(messages.ContentDetailsOverview, res1))
 

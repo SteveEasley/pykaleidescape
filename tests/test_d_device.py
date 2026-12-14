@@ -738,3 +738,39 @@ async def test_reconnect_does_not_retry_refused_query(emulator: Emulator):
         assert emulator.accepted == 2
     finally:
         await device.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_clears_details_of_stopped_movie(emulator: Emulator):
+    """Test a movie that stopped during a drop is gone after the reconnect."""
+    mock_power_on(emulator)
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetHighlightedSelection.name,
+        (SUCCESS, messages.HighlightedSelection.name, [CONTENT_HANDLE]),
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetPlayStatus.name,
+        (SUCCESS, messages.PlayStatus.name, play_status_fields("2")),
+    )
+    device, sent = reconnecting_device(emulator)
+    recovered = create_signal(device.dispatcher, const.STATE_CONNECTED)
+    await device.connect()
+    await emulator.wait_for_client_count(1)
+    assert device.movie.title == "Turtle Odyssey"
+
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetPlayStatus.name,
+        (SUCCESS, messages.PlayStatus.name, play_status_fields("0")),
+    )
+    await emulator.drop_clients()
+    try:
+        await asyncio.wait_for(recovered.wait(), 5)
+
+        assert sent == [(const.DEVICE_POWER_STATE_ON, const.PLAY_STATUS_NONE)]
+        assert device.movie.handle == ""
+        assert device.movie.title == ""
+    finally:
+        await device.disconnect()
