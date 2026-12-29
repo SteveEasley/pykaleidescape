@@ -12,7 +12,7 @@ from . import message as messages
 from ._version import __version__
 from .connection import Connection
 from .dispatcher import Dispatcher
-from .error import RequestNotSentError, RequestOutcomeUnknownError
+from .error import MessageError, RequestNotSentError, RequestOutcomeUnknownError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,6 +159,8 @@ class Device:
             self._get_screen_mask(),
             self._get_screen_mask2(),
             self._get_cinemascape_mode(),
+            self._get_video_mode(),
+            self._get_video_color(),
             return_exceptions=True,
         )
 
@@ -198,6 +200,20 @@ class Device:
             self._update_cinemascape_mode(_cast(messages.CinemascapeMode, results[6]))
         else:
             _LOGGER.warning("Refresh query failed: %s", results[6])
+
+        if not isinstance(results[7], BaseException):
+            self._update_video_mode(_cast(messages.VideoMode, results[7]))
+        else:
+            _LOGGER.warning("Refresh query failed: %s", results[7])
+
+        # Only Strato and Alto movie zones support GET_VIDEO_COLOR.
+        if not isinstance(results[8], BaseException):
+            self._update_video_color(_cast(messages.VideoColor, results[8]))
+        elif not (
+            isinstance(results[8], MessageError)
+            and results[8].code == const.ERROR_INVALID_REQUEST
+        ):
+            _LOGGER.warning("Refresh query failed: %s", results[8])
 
         if require_answers:
             for result in results:
@@ -848,7 +864,7 @@ class Automation:
     screen_mask_ratio: str = const.SCREEN_MASK_ASPECT_RATIO_NONE
     screen_mask_top_trim_rel: int = 0
     screen_mask_bottom_trim_rel: int = 0
-    screen_mask_conservative_ratio: str = ""
+    screen_mask_conservative_ratio: str = const.SCREEN_MASK_ASPECT_RATIO_NONE
     screen_mask_top_mask_abs: int = 0
     screen_mask_bottom_mask_abs: int = 0
     screen_mask2_top_mask_abs: int = 0

@@ -217,6 +217,49 @@ def test_message_response_from_event():
     assert str(message) == "01/!/000:AVAILABLE_DEVICES:01:02:/123"
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("15", "720p23976_16:9"),
+        ("16", "720p24_16:9"),
+        ("17", "1080p23976_16:9"),
+        ("18", "1080p24_16:9"),
+        ("99", const.VIDEO_MODE_NONE),
+    ],
+)
+def test_video_mode(code: str, expected: str) -> None:
+    """Read the HDMI mode independently of the analog outputs."""
+    message = Response.factory(f"01/!/000:VIDEO_MODE:02:02:{code}:/123")
+    assert isinstance(message, messages.VideoMode)
+    assert message.field == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("04", const.VIDEO_COLOR_EOTF_UNKNOWN),
+        ("05", "dolby_vision"),
+        ("06", "dolby_vision_low_latency"),
+        ("99", const.VIDEO_COLOR_EOTF_UNKNOWN),
+    ],
+)
+def test_video_color_eotf(code: str, expected: str) -> None:
+    """Decode both Dolby Vision encodings and tolerate unassigned codes."""
+    message = Response.factory(f"01/!/000:VIDEO_COLOR:{code}:04:30:02:/123")
+    assert isinstance(message, messages.VideoColor)
+    assert message.field_eotf == expected
+
+
+def test_unknown_video_color_fields() -> None:
+    """Keep a known EOTF when other color codes are unrecognized."""
+    message = Response.factory("01/!/000:VIDEO_COLOR:01:99:99:99:/123")
+    assert isinstance(message, messages.VideoColor)
+    assert message.field_eotf == const.VIDEO_COLOR_EOTF_SDR
+    assert message.field_space == const.VIDEO_COLOR_SPACE_DEFAULT
+    assert message.field_depth == const.VIDEO_COLOR_DEPTH_UNKNOWN
+    assert message.field_sampling == const.VIDEO_COLOR_SAMPLING_NONE
+
+
 def test_message_response_with_error_status():
     """Test message response with error status."""
     message = Response.factory("01/2/003:AVAILABLE_DEVICES:01:02:/123")

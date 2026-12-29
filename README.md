@@ -96,7 +96,8 @@ After `connect()` and `refresh()`, the `Device` exposes several state objects th
 - `device.movie`
   - Movie playback state such as play status, current location, and content handle (when applicable).
 - `device.automation`
-  - Automation-centric fields (movie location, Cinemascape mode, mask information, etc.).
+  - Movie location, Cinemascape mode, screen masks and HDMI video mode. Strato and Alto players also report video color.
+  - For automations matching `video_mode`, HDMI code 17 now reports `1080p23976_16:9` (23.976 Hz). Code 18 reports `1080p24_16:9` (24 Hz).
 
 ### Common commands
 
