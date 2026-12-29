@@ -154,6 +154,30 @@ async def test_connect_while_playing_loads_playback_state(
 
 
 @pytest.mark.asyncio
+async def test_connect_loads_video_state(emulator: Emulator, device: Device) -> None:
+    """Load the current video output without waiting for a change event."""
+    mock_power_on(emulator)
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetVideoMode.name,
+        (SUCCESS, messages.VideoMode.name, ["00", "00", "17"]),
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetVideoColor.name,
+        (SUCCESS, messages.VideoColor.name, ["05", "04", "30", "02"]),
+    )
+
+    await device.connect()
+
+    assert device.automation.video_mode == "1080p23976_16:9"
+    assert device.automation.video_color_eotf == "dolby_vision"
+    assert device.automation.video_color_space == const.VIDEO_COLOR_SPACE_BT2020
+    assert device.automation.video_color_depth == const.VIDEO_COLOR_DEPTH_30BIT
+    assert device.automation.video_color_sampling == const.VIDEO_COLOR_SAMPLING_YCBCR422
+
+
+@pytest.mark.asyncio
 async def test_get_available_devices(device: Device):
     """Test get available devices."""
     await device.connect()
@@ -176,6 +200,12 @@ async def test_refresh_in_standby(emulator: Emulator, device: Device):
     assert device.is_connected
     assert device.power.state == const.DEVICE_POWER_STATE_STANDBY
     assert not emulator.requests_named(messages.GetUiState.name)
+    assert not emulator.requests_named(messages.GetVideoMode.name)
+    assert not emulator.requests_named(messages.GetVideoColor.name)
+    assert (
+        device.automation.screen_mask_conservative_ratio
+        == const.SCREEN_MASK_ASPECT_RATIO_NONE
+    )
 
 
 @pytest.mark.asyncio
@@ -402,6 +432,15 @@ async def test_refresh_after_reconnect(emulator: Emulator):
     assert device.power.state == const.DEVICE_POWER_STATE_STANDBY
 
     mock_power_on(emulator)
+    # Older players can report an HDMI mode but refuse GET_VIDEO_COLOR.
+    emulator.register_mock_command(
+        ("01",), messages.GetVideoColor.name, (const.ERROR_INVALID_REQUEST,)
+    )
+    emulator.register_mock_command(
+        ("01",),
+        messages.GetVideoMode.name,
+        (SUCCESS, messages.VideoMode.name, ["00", "00", "18"]),
+    )
 
     await emulator.wait_for_client_count(1)
     await emulator.stop()
@@ -413,6 +452,9 @@ async def test_refresh_after_reconnect(emulator: Emulator):
     assert device.is_connected
     assert device.power.state == const.DEVICE_POWER_STATE_ON
     assert device.osd.ui_screen == const.UI_STATE_SCREEN_MOVIE_LIST
+    assert emulator.requests_named(messages.GetVideoColor.name)
+    assert device.automation.video_color_eotf == const.VIDEO_COLOR_EOTF_UNKNOWN
+    assert device.automation.video_mode == const.VIDEO_MODE_1080P24_16X9
 
     await device.disconnect()
 

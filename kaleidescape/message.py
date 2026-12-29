@@ -1123,6 +1123,7 @@ class MovieMediaType(Response):
 class GetVideoColor(Request):
     """Class for GET_VIDEO_COLOR messages."""
 
+    log_invalid_request = False
     name = f"GET_{const.VIDEO_COLOR}"
 
 
@@ -1137,6 +1138,8 @@ class VideoColor(Response):
             1: const.VIDEO_COLOR_EOTF_SDR,
             2: const.VIDEO_COLOR_EOTF_HDR,
             3: const.VIDEO_COLOR_EOTF_SMTPEST2084,
+            5: const.VIDEO_COLOR_EOTF_DOLBY_VISION,
+            6: const.VIDEO_COLOR_EOTF_DOLBY_VISION_LOW_LATENCY,
         },
         const.VIDEO_COLOR_SPACE: {
             0: const.VIDEO_COLOR_SPACE_DEFAULT,
@@ -1163,22 +1166,30 @@ class VideoColor(Response):
     @property
     def field_eotf(self) -> str:
         """Returns eotf."""
-        return self.index[const.VIDEO_COLOR_EOTF][int(self._fields[0])]
+        return self.index[const.VIDEO_COLOR_EOTF].get(
+            int(self._fields[0]), const.VIDEO_COLOR_EOTF_UNKNOWN
+        )
 
     @property
     def field_space(self) -> str:
         """Returns space."""
-        return self.index[const.VIDEO_COLOR_SPACE][int(self._fields[1])]
+        return self.index[const.VIDEO_COLOR_SPACE].get(
+            int(self._fields[1]), const.VIDEO_COLOR_SPACE_DEFAULT
+        )
 
     @property
     def field_depth(self) -> str:
         """Returns depth."""
-        return self.index[const.VIDEO_COLOR_DEPTH][int(self._fields[2])]
+        return self.index[const.VIDEO_COLOR_DEPTH].get(
+            int(self._fields[2]), const.VIDEO_COLOR_DEPTH_UNKNOWN
+        )
 
     @property
     def field_sampling(self) -> str:
         """Returns sampling."""
-        return self.index[const.VIDEO_COLOR_SAMPLING][int(self._fields[3])]
+        return self.index[const.VIDEO_COLOR_SAMPLING].get(
+            int(self._fields[3]), const.VIDEO_COLOR_SAMPLING_NONE
+        )
 
 
 class GetVideoMode(Request):
@@ -1208,7 +1219,10 @@ class VideoMode(Response):
         12: const.VIDEO_MODE_1080I50_16X9,
         13: const.VIDEO_MODE_1080P60_16X9,
         14: const.VIDEO_MODE_1080P50_16X9,
-        17: const.VIDEO_MODE_1080P24_16X9,
+        15: const.VIDEO_MODE_720P23976_16X9,
+        16: const.VIDEO_MODE_720P24_16X9,
+        17: const.VIDEO_MODE_1080P23976_16X9,
+        18: const.VIDEO_MODE_1080P24_16X9,
         19: const.VIDEO_MODE_480I60_64X27,
         20: const.VIDEO_MODE_576I50_64X27,
         21: const.VIDEO_MODE_1080I60_64X27,
@@ -1234,7 +1248,7 @@ class VideoMode(Response):
     @property
     def field(self) -> str:
         """Returns video mode."""
-        return self.index[int(self._fields[2])]
+        return self.index.get(int(self._fields[2]), const.VIDEO_MODE_NONE)
 
 
 class GetScreenMask(Request):
